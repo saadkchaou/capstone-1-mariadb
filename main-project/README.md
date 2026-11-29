@@ -28,11 +28,11 @@ A Wikipedia revision timestamp records when the edit happened on Wikipedia. Load
 
 ## Wikipedia revision importer
 
-Use Python 3.10 or newer on Windows. The importer and tests use only the Python standard library, so no `pip` install is needed. A live import needs internet access and a User-Agent with a real contact. Run the following from the repository root in PowerShell and replace the example contact with a public email address or Wikimedia user page you control. The importer also accepts `--user-agent` for a one-off override. [MediaWiki API etiquette](https://www.mediawiki.org/wiki/API:Etiquette)
+Use Python 3.10 or newer on Windows for the API importer. The API importer and its own unit tests use only the Python standard library. A live import needs internet access and a User-Agent with a real contact. Run the following from the repository root in PowerShell and replace the example contact with a public email address or Wikimedia user page you control. The importer also accepts `--user-agent` for a one-off override. [MediaWiki API etiquette](https://www.mediawiki.org/wiki/API:Etiquette)
 
 ```powershell
 py --version
-py -m unittest discover -s main-project/tests -p 'test_*.py' -v
+py -m unittest discover -s main-project/tests -p 'test_import_wikipedia_revisions.py' -v
 $env:WIKIPEDIA_USER_AGENT = 'CapstoneWikipediaTimeMachine/0.1 (contact: replace-me@example.org)'
 py main-project/scripts/import_wikipedia_revisions.py
 ```
@@ -166,3 +166,35 @@ Each supported snapshot contains five consecutive revisions. Each interval start
 The original Berlin coverage is `[2026-11-18T16:12:32Z, 2026-11-29T16:42:30Z)`. Dates outside that interval and pages with no imported snapshot report `outside known coverage`. The loader rejects same-second revision sets because the JSON cannot establish distinct source durations at that precision. The current workflow supports one accepted snapshot per page and assumes the original latest-five API response is trusted. Updates across snapshots, history gaps, historical page titles, and replay of other pinned sets remain outside this milestone.
 
 Keep the raw JSON and credentials local. When redistributing the wikitext or a rendered revision, credit the Wikipedia contributors, retain the permanent revision URL, state the applicable license, and indicate changes. [Wikimedia Foundation Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content)
+
+## Milestone 3A — Local Wikipedia Time Machine
+
+The Flask interface reads the existing `capstone_main.wikipedia_snapshot` and `wikipedia_revision` tables using the same historical lookup as the CLI. The article list comes from imported snapshots. Use a MariaDB account with `SELECT` on both tables. If the tables or data are missing, follow the [schema setup and import instructions](#set-up-mariadb-and-python) first.
+
+From the repository root in VS Code PowerShell, install the dependencies and start the app. Use the same database settings as the loader. Host and port default to `127.0.0.1` and `3306` for the MariaDB connection.
+
+```powershell
+py -3.13 -m pip install -r main-project/requirements.txt
+$env:WIKIPEDIA_DB_HOST = '127.0.0.1'
+$env:WIKIPEDIA_DB_PORT = '3306'
+$dbCredential = Get-Credential -Message 'Read-only MariaDB account for capstone_main'
+$env:WIKIPEDIA_DB_USER = $dbCredential.UserName
+$env:WIKIPEDIA_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+py -3.13 main-project/scripts/wikipedia_time_machine.py
+```
+
+Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/). The server binds to loopback with debug mode disabled. Press **Ctrl+C** to stop it, then clear the password with `Remove-Item Env:WIKIPEDIA_DB_PASSWORD`. Flask's development server is intended for local use. [Flask development server](https://flask.palletsprojects.com/en/stable/server/)
+
+1. Select an article, enter a date and time in **UTC**, and click **Find revision**. Enter seconds to test an exact boundary. When a browser omits zero seconds, the server interprets them as `00`.
+2. With the original Berlin snapshot loaded, enter `2026-11-25 20:43:33` to see revision `1386445498`. Enter `2026-11-25 20:43:34` to see revision `1387871196`. The result shows its original edit timestamp, permanent link, and an escaped lead excerpt. Expand **Inspect full raw wikitext** to read the complete source.
+3. Enter `2026-11-29 16:42:30` UTC to see **Outside known coverage**. The original snapshot covers times from `2026-11-18 16:12:32` inclusive to `2026-11-29 16:42:30` exclusive. The displayed range comes from MariaDB and may differ for other snapshots.
+
+The excerpt strips some wikitext markup, including templates and references, and displays the result as plain text. Full Wikipedia rendering, media, and historical dates beyond the loaded coverage remain outside this milestone. Wikipedia edit time controls the lookup. MariaDB system time records when the revision data was stored locally. Attribution and the exact revision link are shown with each result.
+
+Run the offline backend and Flask tests together after installing dependencies:
+
+```powershell
+py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
+```
+
+The Flask tests use the Flask test client and a mocked database connection. They cover the article list, UTC lookup and exact boundaries, missing coverage, invalid requests, database errors, and escaping. The browser walkthrough uses your locally imported snapshot.
