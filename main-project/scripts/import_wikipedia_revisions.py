@@ -29,7 +29,7 @@ class ImportFailure(Exception):
     """A request or response failure that can be reported to the user."""
 
 
-def source_url(title, revision_ids):
+def source_url(title, revision_ids, *, observe=False):
     params = {
         "action": "query",
         "prop": "revisions",
@@ -43,6 +43,8 @@ def source_url(title, revision_ids):
         params["revids"] = "|".join(map(str, revision_ids))
     else:
         params.update(titles=title, redirects=1, rvlimit=REVISION_LIMIT, rvdir="older")
+        if observe:
+            params.update(prop="info|revisions", curtimestamp=1)
     return f"{API}?{urlencode(params)}"
 
 
@@ -101,7 +103,7 @@ def fetch_json(url, user_agent):
         time.sleep(delay)
 
 
-def parse_revisions(body, revision_ids=()):
+def single_page(body):
     query = body.get("query")
     if not isinstance(query, dict) or query.get("badrevids"):
         raise ImportFailure("The response has no article data or includes unavailable revision IDs.")
@@ -114,6 +116,11 @@ def parse_revisions(body, revision_ids=()):
     title = page.get("title")
     if type(page_id) is not int or page_id <= 0 or not isinstance(title, str) or not title:
         raise ImportFailure("Wikipedia could not find the requested article.")
+    return page
+
+
+def parse_revisions(body, revision_ids=()):
+    page = single_page(body)
     revisions = page.get("revisions")
     if not isinstance(revisions, list) or not 1 <= len(revisions) <= REVISION_LIMIT:
         raise ImportFailure("Expected between one and five revisions in the response.")
@@ -156,8 +163,8 @@ def parse_revisions(body, revision_ids=()):
     if revision_ids and records.keys() != set(revision_ids):
         raise ImportFailure("The API response did not match the requested revision IDs.")
     return {
-        "page_id": page_id,
-        "title": title,
+        "page_id": page["pageid"],
+        "title": page["title"],
         "revisions": [records[revision_id] for revision_id in (revision_ids or records)],
     }
 

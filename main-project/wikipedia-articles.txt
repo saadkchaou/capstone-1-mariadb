@@ -1,0 +1,15 @@
+# European capitals. Berlin is included as a preservation check.
+Berlin
+Vienna
+Prague
+Warsaw
+Dublin
+Stockholm
+Bratislava
+Copenhagen
+Oslo
+Lisbon
+Reykjavík
+Tallinn
+Riga
+Vilnius
