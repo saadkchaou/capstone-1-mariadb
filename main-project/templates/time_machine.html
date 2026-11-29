@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Wikipedia Time Machine</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='time_machine.css') }}">
+    <script src="{{ url_for('static', filename='time_machine.js') }}" defer></script>
+</head>
+<body>
+    <header class="hero">
+        <div class="shell hero-inner">
+            <p class="project">Constructor University <span></span> Capstone Project I</p>
+            <h1>Wikipedia Time Machine</h1>
+            <p>Read a stored Wikipedia revision as it appeared at a specific point in time.</p>
+            <div class="archive-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        </div>
+    </header>
+
+    <main class="shell workspace">
+        <aside class="control-card" aria-labelledby="lookup-heading">
+            <h2 id="lookup-heading">Find a revision</h2>
+            <form action="{{ url_for('index') }}" method="get">
+                <label for="article-select">Article</label>
+                <select id="article-select" name="page_id" required{% if not articles %} disabled{% endif %}>
+                    {% if selected is none %}
+                    <option value="" disabled selected>{{ 'Choose an article' if articles else 'No articles available' }}</option>
+                    {% endif %}
+                    {% for article in articles %}
+                    <option value="{{ article.page_id }}" data-start="{{ article.start }}" data-end="{{ article.end }}"{% if selected and article.page_id == selected.page_id %} selected{% endif %}>{{ article.title }}</option>
+                    {% endfor %}
+                </select>
+
+                <label for="lookup-date">Date and time (UTC)</label>
+                <input id="lookup-date" type="datetime-local" name="at" value="{{ date }}" step="1"
+                       aria-describedby="utc-help" required{% if not articles %} disabled{% endif %}>
+                <p id="utc-help" class="field-help">Enter UTC time, including seconds for an exact edit boundary.</p>
+                <button type="submit"{% if not articles %} disabled{% endif %}>Find revision</button>
+            </form>
+
+            <section id="coverage" class="coverage" aria-labelledby="coverage-heading"{% if not selected %} hidden{% endif %}>
+                <h3 id="coverage-heading">Known coverage</h3>
+                <dl>
+                    <dt>From (inclusive)</dt>
+                    <dd><time id="coverage-start" datetime="{{ selected.start if selected else '' }}">{{ selected.start | utc_label if selected else '' }}</time></dd>
+                    <dt>Until (exclusive)</dt>
+                    <dd><time id="coverage-end" datetime="{{ selected.end if selected else '' }}">{{ selected.end | utc_label if selected else '' }}</time></dd>
+                </dl>
+                <p>All times are UTC. The archive can answer only within this range.</p>
+            </section>
+        </aside>
+
+        <div class="results" aria-live="polite">
+            <section id="lookup-prompt" class="result-card blank-state"{% if state != 'ready' %} hidden{% endif %}>
+                <div class="clock-mark" aria-hidden="true"></div>
+                <h2>Choose a moment</h2>
+                <p>Select an article and look up a UTC time within its known coverage.</p>
+            </section>
+
+            {% if state == 'found' %}
+            <article id="lookup-result" class="result-card revision" aria-labelledby="article-heading">
+                <header class="revision-header">
+                    <p class="lookup-time">Lookup at <time datetime="{{ revision.requested_at_utc }}">{{ revision.requested_at_utc | utc_label }} UTC</time></p>
+                    <h2 id="article-heading">{{ revision.title }}</h2>
+                    <dl class="revision-meta">
+                        <div><dt>Revision ID</dt><dd>{{ revision.revision_id }}</dd></div>
+                        <div><dt>Edited on Wikipedia</dt><dd><time datetime="{{ revision.revision_timestamp_utc }}">{{ revision.revision_timestamp_utc | utc_label }} UTC</time></dd></div>
+                    </dl>
+                    <a class="permalink" href="{{ permalink }}">Open exact revision on Wikipedia</a>
+                </header>
+                <section class="excerpt" aria-label="Lead excerpt">
+                    <h3>Lead excerpt</h3>
+                    {% for paragraph in excerpt %}
+                    <p>{{ paragraph }}</p>
+                    {% else %}
+                    <p>No readable lead text was available. You can inspect the stored wikitext below.</p>
+                    {% endfor %}
+                </section>
+                <details class="raw-content">
+                    <summary>Inspect full raw wikitext</summary>
+                    <pre tabindex="0" aria-label="Full raw wikitext"><code>{{ revision.content }}</code></pre>
+                </details>
+                <p class="attribution">Excerpt adapted from <a href="{{ permalink }}">this revision by Wikipedia contributors</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+            </article>
+            {% elif state != 'ready' %}
+            <section id="lookup-result" class="result-card notice" aria-labelledby="result-heading">
+                {% if state == 'outside' %}
+                <h2 id="result-heading">Outside known coverage</h2>
+                <p>The stored snapshot for <strong>{{ selected.title }}</strong> covers <time datetime="{{ selected.start }}">{{ selected.start | utc_label }} UTC</time> up to, but excluding, <time datetime="{{ selected.end }}">{{ selected.end | utc_label }} UTC</time>. Choose a time within that range.</p>
+                {% elif state == 'invalid' %}
+                <h2 id="result-heading">Check your lookup</h2>
+                <p>{{ message }}</p>
+                {% elif state == 'missing' %}
+                <h2 id="result-heading">Article unavailable</h2>
+                <p>There is no stored snapshot for that article. Choose an available article.</p>
+                {% elif state == 'empty' %}
+                <h2 id="result-heading">No articles imported</h2>
+                <p>Load a Wikipedia snapshot into MariaDB to make an article available here.</p>
+                {% else %}
+                <h2 id="result-heading">Database unavailable</h2>
+                <p>Check that MariaDB is running and that your connection settings are correct, then try again.</p>
+                {% endif %}
+            </section>
+            {% endif %}
+        </div>
+    </main>
+
+    <footer class="shell footer">
+        <p>Wikipedia edit time determines which revision you see. MariaDB system time records when it was stored locally.</p>
+    </footer>
+</body>
+</html>
