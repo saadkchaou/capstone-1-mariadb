@@ -112,3 +112,57 @@ These experiments use **MariaDB Server 11.8.10** and three synthetic revisions d
 The verifiers check revision IDs and exact text as well as row counts. They exercise boundary instants, missing coverage, and the difference between the source and system clocks. The constraint probes run inside transactions and roll back. Repeat the six files in the same order to reproduce the checks. Experiment C temporarily changes the history-insert flag for its own session and reports the exact database error if the current policy or account blocks it. Keep the server policy as configured.
 
 These prototypes use finite synthetic coverage. A real design still needs rules for history gaps, same-second revisions, and the final interval. See [time-model options](docs/time-model-options.md) for what each design can answer and where it uses `FOR SYSTEM_TIME`.
+
+## Milestone 2B.2 — Load Wikipedia snapshots into MariaDB
+
+The loader applies Experiment B to real revisions. `wikipedia_snapshot` stores one accepted snapshot per page, with the title, source API URL, retrieval timestamp, and known coverage. `wikipedia_revision` stores each revision ID, original UTC timestamp, wikitext, and permanent URL. Its `PERIOD FOR wikipedia_time` and `WITHOUT OVERLAPS` key prevent overlapping source intervals within a page. `WITH SYSTEM VERSIONING` adds the separate MariaDB write timeline. The tables use InnoDB and `utf8mb4`. [MariaDB bitemporal tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/bitemporal-tables)
+
+### Set up MariaDB and Python
+
+1. In HeidiSQL, connect to MariaDB Server **11.8.10**. Open [05_wikipedia_snapshot_schema.sql](sql/05_wikipedia_snapshot_schema.sql) in a query tab and press **F9** with no text selected. The script can be rerun and keeps existing data. Use an account with schema creation privileges for setup. The loader account needs `SELECT` and `INSERT` on `capstone_main.wikipedia_snapshot` and `capstone_main.wikipedia_revision`.
+2. From the repository root in VS Code PowerShell, install the pinned PyMySQL driver with Python 3.13. The plain dependency supports the usual MariaDB password account. Accounts using optional authentication plugins may need the appropriate PyMySQL extra. [PyMySQL installation and authentication](https://pypi.org/project/PyMySQL/1.1.2/)
+
+```powershell
+py -3.13 -m pip install -r main-project/requirements.txt
+py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
+
+$env:WIKIPEDIA_DB_HOST = '127.0.0.1'
+$env:WIKIPEDIA_DB_PORT = '3306'
+$dbCredential = Get-Credential -Message 'MariaDB account for capstone_main'
+$env:WIKIPEDIA_DB_USER = $dbCredential.UserName
+$env:WIKIPEDIA_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+```
+
+Host and port default to `127.0.0.1` and `3306`. Set them to your local MariaDB connection values. The loader reads the credentials from the current PowerShell process. After using it, clear the password with `Remove-Item Env:WIKIPEDIA_DB_PASSWORD`.
+
+### Replay Berlin, load, and verify
+
+Set `WIKIPEDIA_USER_AGENT` to a descriptive agent with a real contact, as shown in [the importer setup](#wikipedia-revision-importer). The command below replays the [original verified Berlin snapshot](#reproduce-the-original-berlin-snapshot). The API importer's `--title Berlin` command fetches the latest revisions at execution time and can yield a different set.
+
+```powershell
+py -3.13 main-project/scripts/import_wikipedia_revisions.py --revision-ids 1388584169 1388160880 1388037347 1387871196 1386445498
+py -3.13 main-project/scripts/load_wikipedia_snapshot.py load
+py -3.13 main-project/scripts/load_wikipedia_snapshot.py load
+```
+
+The first load for a page reports `inserted: 5`, `unchanged: 0`, `rejected: 0`. The second reports `inserted: 0`, `unchanged: 5`, `rejected: 0`. The loader compares the title, coverage, and all revision fields and writes only on the first import. It retains the first accepted retrieval provenance when replay produces the same records and coverage. A partial or incompatible snapshot is rejected as a unit. The process exits with code `1` on failure. A malformed JSON file may have an unknown rejected-record count.
+
+In HeidiSQL, run [05_verify_wikipedia_snapshot.sql](tests/05_verify_wikipedia_snapshot.sql) after each load. Expect **15 `PASS`** rows. It verifies five current revisions and five total MariaDB system versions, the precise source boundaries, the revision URLs, and SHA-256 hashes of the verified wikitext. Then run [06_verify_wikipedia_constraints.sql](tests/06_verify_wikipedia_constraints.sql) with no open transaction. Expect **3 `PASS`** rows for overlap rejection, duplicate rejection, and rollback of a partially written snapshot. This check uses synthetic probe rows and rolls them back. Keep the `DELIMITER` statements when running it in HeidiSQL.
+
+### Query historical Wikipedia dates
+
+```powershell
+py -3.13 main-project/scripts/load_wikipedia_snapshot.py query --page-id 3354 --at '2026-11-25T20:43:34Z'
+py -3.13 main-project/scripts/load_wikipedia_snapshot.py query --title 'Berlin' --at '2026-11-25T20:43:33.999999Z'
+py -3.13 main-project/scripts/load_wikipedia_snapshot.py query --page-id 3354 --at '2026-11-29T16:42:30Z'
+```
+
+The first command returns revision `1387871196`, the second returns `1386445498`, and the last reports `outside known coverage`. A match includes the original UTC timestamp, imported article title, full wikitext, and permanent revision URL. Title lookup uses the exact imported title, and timestamps require `Z` with optional microseconds. [06_query_wikipedia_history.sql](sql/06_query_wikipedia_history.sql) provides the HeidiSQL equivalent by page ID and shows `FOR SYSTEM_TIME ALL` and `AS OF` on the local write timeline. The source-date query uses `valid_from_utc <= t AND t < valid_to_utc`. MariaDB `AS OF` answers when the local database recorded the revisions.
+
+### Known coverage and attribution
+
+Each supported snapshot contains five consecutive revisions. Each interval starts at the revision's original UTC timestamp and ends at the next revision timestamp. For a latest-five request, the final end is the recorded retrieval time. The original Berlin set is capped at its verified original observation, `2026-11-29T16:42:30Z`, or the snapshot retrieval time if earlier. Replaying the five IDs later provides the same revision content without evidence about edits after the original observation. The loader accepts pinned requests only for this verified set because the JSON schema has no parent revision IDs to establish contiguity for arbitrary picks.
+
+The original Berlin coverage is `[2026-11-18T16:12:32Z, 2026-11-29T16:42:30Z)`. Dates outside that interval and pages with no imported snapshot report `outside known coverage`. The loader rejects same-second revision sets because the JSON cannot establish distinct source durations at that precision. The current workflow supports one accepted snapshot per page and assumes the original latest-five API response is trusted. Updates across snapshots, history gaps, historical page titles, and replay of other pinned sets remain outside this milestone.
+
+Keep the raw JSON and credentials local. When redistributing the wikitext or a rendered revision, credit the Wikipedia contributors, retain the permanent revision URL, state the applicable license, and indicate changes. [Wikimedia Foundation Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content)
