@@ -167,6 +167,38 @@ The original Berlin coverage is `[2026-11-18T16:12:32Z, 2026-11-29T16:42:30Z)`. 
 
 Keep the raw JSON and credentials local. When redistributing the wikitext or a rendered revision, credit the Wikipedia contributors, retain the permanent revision URL, state the applicable license, and indicate changes. [Wikimedia Foundation Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content)
 
+## Milestone 3A — Local Wikipedia Time Machine
+
+The Flask interface reads the existing `capstone_main.wikipedia_snapshot` and `wikipedia_revision` tables using the same historical lookup as the CLI. The article list comes from imported snapshots. Use a MariaDB account with `SELECT` on both tables. If the tables or data are missing, follow the [schema setup and import instructions](#set-up-mariadb-and-python) first.
+
+From the repository root in VS Code PowerShell, install the dependencies and start the app. Use the same database settings as the loader. Host and port default to `127.0.0.1` and `3306` for the MariaDB connection.
+
+```powershell
+py -3.13 -m pip install -r main-project/requirements.txt
+$env:WIKIPEDIA_DB_HOST = '127.0.0.1'
+$env:WIKIPEDIA_DB_PORT = '3306'
+$dbCredential = Get-Credential -Message 'Read-only MariaDB account for capstone_main'
+$env:WIKIPEDIA_DB_USER = $dbCredential.UserName
+$env:WIKIPEDIA_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+py -3.13 main-project/scripts/wikipedia_time_machine.py
+```
+
+Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/). The server binds to loopback with debug mode disabled. Press **Ctrl+C** to stop it, then clear the password with `Remove-Item Env:WIKIPEDIA_DB_PASSWORD`. Flask's development server is intended for local use. [Flask development server](https://flask.palletsprojects.com/en/stable/server/)
+
+1. Select an article, enter a date and time in **UTC**, and click **Find revision**. Enter seconds to test an exact boundary. When a browser omits zero seconds, the server interprets them as `00`.
+2. With the original Berlin snapshot loaded, enter `2026-11-25 20:43:33` to see revision `1386445498`. Enter `2026-11-25 20:43:34` to see revision `1387871196`. The result shows its original edit timestamp, permanent link, and an escaped lead excerpt. Expand **Inspect full raw wikitext** to read the complete source.
+3. Enter `2026-11-29 16:42:30` UTC to see **Outside known coverage**. The original snapshot covers times from `2026-11-18 16:12:32` inclusive to `2026-11-29 16:42:30` exclusive. The displayed range comes from MariaDB and may differ for other snapshots.
+
+The excerpt strips some wikitext markup, including templates and references, and displays the result as plain text. Full Wikipedia rendering, media, and historical dates beyond the loaded coverage remain outside this milestone. Wikipedia edit time controls the lookup. MariaDB system time records when the revision data was stored locally. Attribution and the exact revision link are shown with each result.
+
+Run the offline backend and Flask tests together after installing dependencies:
+
+```powershell
+py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
+```
+
+The Flask tests use the Flask test client and a mocked database connection. They cover the article list, UTC lookup and exact boundaries, missing coverage, invalid requests, database errors, and escaping. The browser walkthrough uses your locally imported snapshot.
+
 ## Milestone 3B.1 — Import multiple articles
 
 [The article list](wikipedia-articles.txt) selects 14 English-language articles about European capitals. Berlin checks that the original five-revision snapshot stays in place. The remaining capitals provide distinct pages for the demonstration. An optional `--titles` argument accepts another UTF-8 file with one title per line. Blank lines and lines starting with `#` are ignored.
@@ -196,25 +228,9 @@ Run the same command again to retry failed titles. **Already imported / not refr
 
 In HeidiSQL, run [07_verify_wikipedia_batch.sql](tests/07_verify_wikipedia_batch.sql). It should show `PASS` for each stored page with five distinct revisions, five system versions, contiguous source periods, and the corresponding permanent revision URLs. On a database containing only the original Berlin snapshot, a fully successful run adds 13 pages and 65 revisions, for 14 pages and 70 revisions total. Run [05_verify_wikipedia_snapshot.sql](tests/05_verify_wikipedia_snapshot.sql) for the original Berlin IDs, content hashes, and fixed coverage. Run the batch again and repeat both verifiers to confirm the counts remain the same.
 
-In a checkout with the Milestone 3A viewer, start Flask using the same MariaDB host and port. The viewer can use an account with `SELECT` only.
-
-```powershell
-py -3.13 main-project/scripts/wikipedia_time_machine.py
-```
+Start Flask with the [Milestone 3A instructions](#milestone-3a--local-wikipedia-time-machine) using the same MariaDB host and port.
 
 Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/), select a newly imported capital, and submit its displayed coverage start in UTC. The revision should match the first ID in that article's `inserted` report. Try the coverage end to confirm the viewer reports **Outside known coverage**. Repeat with another article to check that each page uses its own source timeline.
-
-If your local batch branch predates Milestone 3A, you can export the existing viewer without changing branches. Use the same credentials and database settings in that PowerShell session.
-
-```powershell
-$viewer = Join-Path $env:TEMP ('capstone-viewer-' + [Guid]::NewGuid())
-New-Item -ItemType Directory -Path $viewer | Out-Null
-$archive = Join-Path $viewer 'viewer.zip'
-git archive --format=zip "--output=$archive" feature/wikipedia-time-machine-ui
-Expand-Archive -LiteralPath $archive -DestinationPath $viewer
-py -3.13 -m pip install -r (Join-Path $viewer 'main-project/requirements.txt')
-py -3.13 (Join-Path $viewer 'main-project/scripts/wikipedia_time_machine.py')
-```
 
 Run the offline tests with `py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v`. The batch tests mock both the API and MariaDB operations. The SQL verification runs against your loaded database.
 
