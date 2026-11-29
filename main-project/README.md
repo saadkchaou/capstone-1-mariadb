@@ -92,3 +92,23 @@ Each revision object contains an integer `revision_id`, the original `revision_t
 The importer stops if a selected revision has missing, hidden, or non-wikitext main-slot content. The small snapshot covers only the returned revisions and contains raw wikitext rather than rendered HTML, media, or a full article history. This milestone writes JSON locally. The MariaDB design for historical-date queries is still under investigation. See [time-model options](docs/time-model-options.md) for the candidates.
 
 Wikipedia text generally carries CC BY-SA 4.0 terms, with additional conditions or exceptions for some material. Before sharing or publishing a snapshot or rendered text, credit Wikipedia contributors using the article and revision links, include the applicable license, and indicate any changes. Check separate licenses for any media you later use. [Wikimedia Foundation Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content)
+
+## Temporal model experiments
+
+These experiments use **MariaDB Server 11.8.10** and three synthetic revisions dated 2020, 2021, and 2023. They demonstrate possible historical models independently of the Wikipedia importer. Each demo recreates only its own `temporal_*_demo` table in `capstone_main`. The source intervals use UTC with inclusive starts and exclusive ends. In B and C, source coverage ends at `2024-01-01 00:00:00` UTC.
+
+### Run and verify in HeidiSQL
+
+1. Connect to your MariaDB 11.8.10 development server. Use a single connection with autocommit enabled and no open transaction. The account needs permission to create `capstone_main` if needed and to create, drop, insert into, update, and read the demo tables.
+2. Run `SELECT VERSION(), @@GLOBAL.secure_timestamp;` in a query tab and record both values. Experiment C reports the policy again with its result.
+3. Load each file below into the HeidiSQL query editor and press **F9** with no text selected to run the entire file. Run each demo before its verification file, in the order shown, without reconnecting. Keep the `DELIMITER` lines in the files that use compound statements. The verification files reuse session variables set by the demos. [HeidiSQL query editor help](https://www.heidisql.com/help.php#query)
+
+| Order | Demo, then verification | Expected result |
+| --- | --- | --- |
+| 1–2 | [A demo](sql/02_import_time_demo.sql), [A verification](tests/02_verify_import_time_demo.sql) | `ALL` shows three versions with local write timestamps. A 2021 `AS OF` query returns no rows. The saved instant after the first local write returns revision `910001`. Expect 7 `PASS` rows. |
+| 3–4 | [B demo](sql/03_bitemporal_demo.sql), [B verification](tests/03_verify_bitemporal_demo.sql) | The 2021 source date returns revision `910002`. An earlier local `AS OF` snapshot returns the original stored text and a current query returns its corrected copy. `ALL` shows four local versions. The overlap and duplicate probes are rejected. Expect 13 `PASS` rows. |
+| 5–6 | [C demo](sql/04_explicit_system_periods_demo.sql), [C verification](tests/04_verify_explicit_system_periods_demo.sql) | With a permitted policy and account, `LOADED` is followed by three historical rows and a 2021 `AS OF` lookup of revision `910002`. Expect 12 `PASS` rows, including checks that demonstrate the overlap and duplicate hazards. If the explicit insert is blocked, expect `BLOCKED` with the MariaDB error and a `SKIP` row from verification. |
+
+The verifiers check revision IDs and exact text as well as row counts. They exercise boundary instants, missing coverage, and the difference between the source and system clocks. The constraint probes run inside transactions and roll back. Repeat the six files in the same order to reproduce the checks. Experiment C temporarily changes the history-insert flag for its own session and reports the exact database error if the current policy or account blocks it. Keep the server policy as configured.
+
+These prototypes use finite synthetic coverage. A real design still needs rules for history gaps, same-second revisions, and the final interval. See [time-model options](docs/time-model-options.md) for what each design can answer and where it uses `FOR SYSTEM_TIME`.
