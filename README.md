@@ -78,6 +78,8 @@ py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
 
 ## Starter project — SQL Features That Save Code
 
+The [detailed starter guide](starter/README.md) includes the SQL examples, methodology, measured results, and reproduction steps.
+
 Run these SQL scripts in order in HeidiSQL against MariaDB 11.8.10. They generate their own test data and recreate their demonstration tables in `capstone_starter`.
 
 1. [`INSERT ... RETURNING`](starter/sql/01_returning.sql) reduced the insert-and-retrieve operation from two statements to one, a 50% reduction for the example.
@@ -87,6 +89,7 @@ Run these SQL scripts in order in HeidiSQL against MariaDB 11.8.10. They generat
 ## References and further documentation
 
 - [Detailed main-project README](main-project/README.md) covers setup, provenance, historical queries, and benchmark reproduction.
+- [AI-use record](AI-usage.md) documents AI assistance, verification evidence, and outstanding prompt references.
 - [MariaDB system-versioned tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/system-versioned-tables) covers `FOR SYSTEM_TIME` and history partitioning.
 - [MariaDB application-time periods](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/application-time-periods) covers period constraints and `WITHOUT OVERLAPS`.
 - [MariaDB `INSERT ... RETURNING`](https://mariadb.com/docs/server/reference/sql-statements/data-manipulation/inserting-loading-data/insertreturning) documents the starter's insert-and-retrieve statement.
