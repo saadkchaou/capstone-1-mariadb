@@ -239,3 +239,32 @@ Run the offline tests with `py -3.13 -m unittest discover -s main-project/tests 
 For each new page, the API response must provide five distinct readable wikitext revisions. Each newer revision must link to the previous returned revision through its parent ID, and the newest must match the API's reported latest revision ID. Same-second revisions, incomplete content, and unsupported sequences fail validation. The final interval ends at the earlier of the API's UTC observation time and the local retrieval timestamp. Coverage starts at the oldest returned edit and ends exclusively at that bound. These are recent snapshots based on what the API reported. An older or later date remains outside known coverage. [MediaWiki revisions API](https://www.mediawiki.org/wiki/API:Revisions)
 
 Validated snapshots go to Git-ignored `main-project/data/batch/run-*/` directories. They retain the exact API URL, the API observation and parent IDs, original edit timestamps, raw wikitext, and permanent revision links. The database stores the exact request URL, local retrieval timestamp, and source coverage independently of MariaDB system time. The title list reproduces the workflow, while Wikipedia edits can change the revisions returned by future runs. Preserve the local JSON if you need the exact evidence for a run. When sharing excerpts or revisions, credit Wikipedia contributors, link to the permanent revision, identify any changes, and include the applicable license. [Wikimedia Foundation Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content)
+
+## Milestone 4A — System-time storage benchmark
+
+The benchmark compares an ordinary InnoDB table, an unpartitioned system-versioned table, and a system-versioned table with `p_history HISTORY` and `p_current CURRENT`. Each design uses the same synthetic rows, indexes, and updates. Updating a system-versioned row retains its former contents, so history grows even when the number of current rows stays constant. `PARTITION BY SYSTEM_TIME` separates these row sets so you can inspect and manage history independently. [MariaDB system-versioned tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/system-versioned-tables)
+
+Run against MariaDB Server 11.8.10. Use an account with `CREATE`, `SELECT`, `INSERT`, and `UPDATE` on `capstone_benchmark.*`. An explicit reset also requires `DROP` there. The Python runner executes [the setup SQL](sql/08_system_time_storage_setup.sql) automatically. You can also run it in HeidiSQL to create the database and empty tables ahead of time.
+
+From the repository root in VS Code PowerShell:
+
+```powershell
+py -3.13 -m pip install -r main-project/requirements.txt
+$env:WIKIPEDIA_DB_HOST = '127.0.0.1'
+$env:WIKIPEDIA_DB_PORT = '3306'
+$benchmarkCredential = Get-Credential -Message 'MariaDB account for capstone_benchmark'
+$env:WIKIPEDIA_DB_USER = $benchmarkCredential.UserName
+$env:WIKIPEDIA_DB_PASSWORD = $benchmarkCredential.GetNetworkCredential().Password
+py -3.13 main-project/scripts/benchmark_system_time_storage.py --rows 1000 --rounds 5 --payload-bytes 512
+```
+
+The runner refuses a populated benchmark table unless you provide `--reset`. That flag replaces only the three named benchmark tables after checking their ownership and definitions. To take two independent measurements at the same workload, explicitly run:
+
+```powershell
+py -3.13 main-project/scripts/benchmark_system_time_storage.py --rows 1000 --rounds 5 --payload-bytes 512 --reset --repetitions 2
+py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
+```
+
+Each completed repetition writes a new JSON file under `main-project/data/benchmarks/`. It records the exact run dates, configuration, server settings, row counts, allocated table and partition bytes, and update times. Use [the methodology and results guide](docs/system-time-storage-benchmark.md) to verify the latest run in HeidiSQL and capture figures for your report. `DATA_LENGTH` and `INDEX_LENGTH` are InnoDB page-based estimates of allocated storage. They cannot establish exact filesystem usage or savings. [MariaDB table storage metadata](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/show/show-table-status)
+
+The experiment measures MariaDB system time, which follows local database writes. The Time Machine uses separate source validity intervals to decide which Wikipedia revision was in effect on a historical edit date. The benchmark uses its own database and synthetic workload.
