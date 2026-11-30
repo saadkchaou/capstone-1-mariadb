@@ -1,13 +1,23 @@
 # Time models for Wikipedia revision history
 
-A historical-date query asks which Wikipedia revision was in effect at a given UTC instant. The importer records the source revision timestamp and the local retrieval timestamp independently. The three SQL experiments use synthetic revision IDs, dates, and text. They exercise MariaDB 11.8.10 without importing any Wikipedia data. The final database model remains open.
+A historical-date query asks which Wikipedia revision was in effect at a given UTC instant. The Wikipedia Time Machine implements **Experiment B**, the bitemporal model, on **MariaDB 11.8.10**. The three experiments below use synthetic revision IDs, dates, and text to compare the alternatives.
+
+## Implemented model and selection rationale
+
+The [implemented schema](../sql/05_wikipedia_snapshot_schema.sql) stores the API request, retrieval timestamp, and known source coverage in `wikipedia_snapshot`. Each row in `wikipedia_revision` has an original Wikipedia UTC edit timestamp and a half-open application-time interval declared by `PERIOD FOR wikipedia_time (valid_from_utc, valid_to_utc)`. The unique key on `(page_id, wikipedia_time WITHOUT OVERLAPS)` prevents overlapping active source intervals for a page. `WITH SYSTEM VERSIONING` preserves local row versions as the database changes. [MariaDB application-time periods](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/application-time-periods) · [MariaDB bitemporal tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/bitemporal-tables)
+
+The [implemented source lookup](../sql/06_query_wikipedia_history.sql) filters for the page and its known coverage, then uses `valid_from_utc <= t AND t < valid_to_utc`, where `t` is the requested Wikipedia time. `FOR SYSTEM_TIME AS OF` takes a separate local MariaDB instant and reconstructs the database view at that time. `FOR SYSTEM_TIME ALL` exposes the locally retained row versions. An older Wikipedia edit can therefore have a source date years before its first local system version. [MariaDB system-versioned tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/system-versioned-tables)
+
+Experiment A preserves a local audit trail, but its system period records import-time writes. A source-date lookup would still require deriving validity from the retained edits, and the demo has no source non-overlap constraint. Experiment C can encode source validity into system periods, but this repurposes the local system clock and requires permission to insert explicit system history. The experiment also accepted overlapping system intervals and repeated revision IDs with different period ends. Experiment B keeps the two clocks meaningful, enforces source non-overlap in MariaDB, and uses ordinary writes to populate local system history.
+
+## Comparison of the experiments
 
 Run the query examples after the corresponding demo in the same connection, with `capstone_main` selected and the session time zone set to `'+00:00'`.
 
 | Option | What the clock represents | How it uses `FOR SYSTEM_TIME` |
 | --- | --- | --- |
 | A. Import-time system versioning | Local database writes. The source revision timestamp is a regular column. | `AS OF` retrieves an earlier local state. An independent source-time query would have to examine the source dates of retained revisions, for example with `ALL`. |
-| B. Bitemporal periods | Source validity in an application period and local database history in the system period. | A predicate on the application period handles the Wikipedia date. `AS OF` can be combined with that predicate to choose an earlier local view. |
+| B. Bitemporal periods (implemented) | Source validity in an application period and local database history in the system period. | A predicate on the application period handles the Wikipedia date. A separate `AS OF` clause can choose an earlier local view. |
 | C. Explicit historical system periods | Source validity loaded into MariaDB's system period. | `AS OF` takes the Wikipedia date directly within the tested coverage, if the server allows loading explicit history. |
 
 ## A. Import-time system versioning
@@ -61,10 +71,12 @@ This design lets `AS OF` take the source date directly. The system period carrie
 
 ## Course requirement and verification
 
-All three experiments use `FOR SYSTEM_TIME`. A uses it for local history. B combines a local `AS OF` snapshot with a Wikipedia validity filter. C is the only experiment here where `FOR SYSTEM_TIME AS OF` directly takes the Wikipedia historical date. Confirm which behavior the course evaluator expects before choosing a model.
+All three experiments demonstrate `FOR SYSTEM_TIME`. A uses it for local history. B shows how a local `AS OF` snapshot can be combined with a Wikipedia validity filter. C demonstrates a source date in `AS OF` by explicitly loading system periods. The implemented Time Machine uses B. The historical viewer queries source validity, and the SQL examples demonstrate `FOR SYSTEM_TIME` on the separate local history.
 
 The MariaDB command-line client verified all three experiments on an isolated 11.8.10 server with the default `secure_timestamp=NO`, including boundary instants, missing coverage, exact contents, and the overlap and duplicate probes. A separate isolated 11.8.10 instance with `secure_timestamp=YES` confirmed that A and B still passed and C reported `BLOCKED` with an empty history. See the [README](../README.md#run-and-verify-in-heidisql) for the HeidiSQL procedure.
 
 ## Coverage and boundary cases
 
-Five recent revisions do not establish coverage in 2020. A reliable query needs the revision at or before the requested instant and enough source history to establish that no newer revision was already effective. Define how the loader will record unknown periods when revisions are missing or hidden. Wikipedia timestamps have second precision, so preserve revision IDs and source order and define how to resolve same-second ties before deriving periods. The final model also needs a coverage policy for the most recent revision and an idempotent way to ingest additional revisions and corrections. [MediaWiki revision table](https://www.mediawiki.org/wiki/Manual:Revision_table)
+Each supported snapshot covers five consecutive revisions. Each interval starts at its original edit timestamp and ends at the next edit, with a finite exclusive end for the newest revision. For batch imports that end is the earlier of the API observation and the local retrieval time. The original Berlin snapshot keeps its fixed coverage on replay. Dates outside the stored range return `outside known coverage`.
+
+The batch requires a complete, readable revision chain. It rejects missing or hidden content, unsupported sequences, and same-second timestamps, where the source dates alone cannot express distinct validity intervals. The batch skips existing snapshots and preserves their history. Incremental refresh and importing deeper history remain outside the implemented workflow. [Batch coverage and provenance](../README.md#coverage-and-provenance) · [MediaWiki revision table](https://www.mediawiki.org/wiki/Manual:Revision_table)

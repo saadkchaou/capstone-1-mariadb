@@ -27,6 +27,63 @@ The runner uses `ANALYZE NO_WRITE_TO_BINLOG TABLE` to refresh statistics before 
 
 An explicit reset replaces the live benchmark tables. Earlier JSON files remain independent measurement artifacts and their timestamps apply to those earlier runs.
 
+## Measured results
+
+This section records the student's local run on **2026-11-30 UTC**, from `00:17:39.937794Z` to `00:17:40.749416Z`. The matching local JSON records **1,000 initial rows per table**, **five update rounds**, a **512-byte ASCII payload**, and a revision `0` observation at `2026-11-30T00:17:40.317709Z`. It records repetition **1 of 1** and `reset=false`. The earlier isolated Codex runs are separate from these measurements.
+
+| Recorded setting | Value |
+| --- | --- |
+| Server and client | `11.8.10-MariaDB`, Python `3.13.5`, Windows client |
+| InnoDB page size | 16,384 bytes |
+| InnoDB tablespaces and statistics | `innodb_file_per_table=1`, `innodb_stats_persistent=1`, `innodb_stats_auto_recalc=1` |
+| Durability and logging | `innodb_flush_log_at_trx_commit=1`, `log_bin=0`, `sync_binlog=0` |
+| Session and versioning | `time_zone='+00:00'`, `REPEATABLE-READ`, `autocommit=1`, `system_versioning_asof=DEFAULT`, `secure_timestamp=NO` |
+| SQL mode | `STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION` |
+
+### Allocated bytes and row counts
+
+After the inserts, each design had 1,000 current rows and zero historical rows. The empty-table allocation was 32,768 bytes for each unpartitioned design and 65,536 bytes for the partitioned design. The columns below show `DATA_LENGTH + INDEX_LENGTH` and the exact row counts after round 5.
+
+| Design | After inserts (bytes) | After round 5 (bytes) | Growth since inserts (bytes) | Current rows | Historical rows | `FOR SYSTEM_TIME ALL` rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary InnoDB | 1,589,248 + 16,384 = **1,605,632** | 1,589,248 + 16,384 = **1,605,632** | 0 | 1,000 | 0 | — |
+| System-versioned InnoDB | 1,589,248 + 49,152 = **1,638,400** | 5,783,552 + 147,456 = **5,931,008** | 4,292,608 | 1,000 | 5,000 | 6,000 |
+| System-versioned partitioned InnoDB | 1,605,632 + 65,536 = **1,671,168** | 7,372,800 + 196,608 = **7,569,408** | 5,898,240 | 1,000 | 5,000 | 6,000 |
+
+The system-versioned designs retained 1,000 earlier versions per update round and grew in allocated storage. At round 5, their allocations exceeded the ordinary table by 4,325,376 bytes for the unpartitioned design and 5,963,776 bytes for the partitioned design. The partitioned table allocated 1,638,400 bytes more than the unpartitioned versioned table while holding the same number of versions. Partitioning separated the row sets, and this workload used more total allocation with partitioning. These byte values are InnoDB page-based estimates.
+
+### Historical query and partition verification
+
+Both versioned tables matched all 1,000 expected rows and their payload digests at each captured `FOR SYSTEM_TIME AS OF` instant.
+
+| Captured UTC instant | Expected revision | Matched rows per table | First-row SHA-256 in both tables |
+| --- | ---: | ---: | --- |
+| `2026-11-30T00:17:40.317709Z` | 0 | 1,000 | `e38aef2f2367329d975f8c433fe7085962dd430dcc3a26c9ba9bdd29dd008b33` |
+| `2026-11-30T00:17:40.614471Z` | 4 | 1,000 | `48be06998177a14fa4826ada84b4a7889aba9cadec1b5b711efe67d8a2143cdf` |
+
+The schema declared `p_history HISTORY` and `p_current CURRENT`. Both entries reported the `SYSTEM_TIME` method in `INFORMATION_SCHEMA.PARTITIONS`. The history partition grew from zero to 5,000 exact rows, while the current partition stayed at 1,000.
+
+| Partition | Ordinal | Metadata description | Final exact rows | Final estimated rows | Final data bytes | Final index bytes | Final allocated bytes |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `p_history` | 1 | `NULL` | 5,000 | 4,739 | 5,783,552 | 147,456 | 5,931,008 |
+| `p_current` | 2 | `CURRENT` | 1,000 | 1,000 | 1,589,248 | 49,152 | 1,638,400 |
+
+For `WHERE bucket = 1`, `EXPLAIN PARTITIONS` showed `p_current` for the current-only query and `p_history,p_current` for `FOR SYSTEM_TIME ALL`. Both selected `by_bucket` with access type `ref`. The optimizer estimated 63 and 378 rows, respectively. These plans demonstrate partition selection. Query latency would require a separate measurement.
+
+### Update timings
+
+The JSON records these elapsed times in seconds. Python's `perf_counter()` started after `BEGIN`, immediately before executing each table's `UPDATE`, and stopped after `COMMIT` returned. It includes the client round trips for the update and commit and excludes statistics collection, verification, and the timestamp-separation pause. The runner rotated the table order between rounds.
+
+| Round | Ordinary (s) | System-versioned (s) | System-versioned partitioned (s) |
+| --- | ---: | ---: | ---: |
+| 1 | 0.0042175999988103285 | 0.0077813999960199 | 0.07157680000091204 |
+| 2 | 0.00370180000027176 | 0.012273699998331722 | 0.008063100001891144 |
+| 3 | 0.003484799999569077 | 0.008934500001487322 | 0.011542299995198846 |
+| 4 | 0.003653899999335408 | 0.013080099997750949 | 0.008142900005623233 |
+| 5 | 0.0036338999998406507 | 0.009259700003894977 | 0.013419800001429394 |
+
+These observations come from one local repetition. The JSON does not record CPU, RAM, storage hardware, cache state, or background load. Those details and repeated local trials would help interpret timing variation.
+
 ## Capture results for the report
 
 Keep the JSON produced by each repetition with your report notes. Record the UTC run date, actual MariaDB version, InnoDB page size and relevant settings from `environment`, workload parameters, repetition, and test-machine details. Copy measured values from `measurements` and evidence from `as_of_checks`, `history_samples`, and `partition_plans`. Use this template for each stage and design.
