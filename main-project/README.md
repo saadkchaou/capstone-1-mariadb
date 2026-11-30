@@ -198,3 +198,44 @@ py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
 ```
 
 The Flask tests use the Flask test client and a mocked database connection. They cover the article list, UTC lookup and exact boundaries, missing coverage, invalid requests, database errors, and escaping. The browser walkthrough uses your locally imported snapshot.
+
+## Milestone 3B.1 — Import multiple articles
+
+[The article list](wikipedia-articles.txt) selects 14 English-language articles about European capitals. Berlin checks that the original five-revision snapshot stays in place. The remaining capitals provide distinct pages for the demonstration. An optional `--titles` argument accepts another UTF-8 file with one title per line. Blank lines and lines starting with `#` are ignored.
+
+### Run the batch on Windows
+
+Set up the existing schema as described above and use an account with `SELECT` and `INSERT` on the two Wikipedia tables. Run these commands from the repository root in VS Code PowerShell. Use your MariaDB port if it differs from `3306`. Provide a descriptive Wikipedia API User-Agent with a real contact. [MediaWiki API etiquette](https://www.mediawiki.org/wiki/API:Etiquette)
+
+```powershell
+py -3.13 -m pip install -r main-project/requirements.txt
+$env:WIKIPEDIA_DB_HOST = '127.0.0.1'
+$env:WIKIPEDIA_DB_PORT = '3306'
+$dbCredential = Get-Credential -Message 'MariaDB account for capstone_main'
+$env:WIKIPEDIA_DB_USER = $dbCredential.UserName
+$env:WIKIPEDIA_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+$env:WIKIPEDIA_USER_AGENT = Read-Host 'Descriptive Wikipedia User-Agent with a real contact'
+py -3.13 main-project/scripts/import_wikipedia_batch.py
+```
+
+Credentials are read from the current process environment. When finished, clear the password with `Remove-Item Env:WIKIPEDIA_DB_PASSWORD`.
+
+The batch resolves titles through the English Wikipedia Action API, fetches sequentially with a two-second pause between articles, and reuses the single importer’s User-Agent, `maxlag`, timeout, and retry handling. It validates each article independently and loads the snapshot in one transaction. The command prints one JSON report per title and final counts for `inserted`, `already_imported`, `skipped`, and `failed`. An `inserted` report includes the revision IDs, UTC coverage, and local JSON path. A failed article gives the command exit code `1`, and the remaining articles are still processed.
+
+Run the same command again to retry failed titles. **Already imported / not refreshed** reports a catalog match. The batch leaves the stored revisions and provenance alone. It checks known titles before requesting Wikipedia and checks resolved page IDs again before insertion. Skipped records include repeated unresolved titles, pages outside the article namespace, and Berlin if its original snapshot is absent. For a missing Berlin snapshot, use the [original Berlin replay](#reproduce-the-original-berlin-snapshot) followed by the [single-snapshot loader](#replay-berlin-load-and-verify).
+
+### Verify the database and viewer
+
+In HeidiSQL, run [07_verify_wikipedia_batch.sql](tests/07_verify_wikipedia_batch.sql). It should show `PASS` for each stored page with five distinct revisions, five system versions, contiguous source periods, and the corresponding permanent revision URLs. On a database containing only the original Berlin snapshot, a fully successful run adds 13 pages and 65 revisions, for 14 pages and 70 revisions total. Run [05_verify_wikipedia_snapshot.sql](tests/05_verify_wikipedia_snapshot.sql) for the original Berlin IDs, content hashes, and fixed coverage. Run the batch again and repeat both verifiers to confirm the counts remain the same.
+
+Start Flask with the [Milestone 3A instructions](#milestone-3a--local-wikipedia-time-machine) using the same MariaDB host and port.
+
+Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/), select a newly imported capital, and submit its displayed coverage start in UTC. The revision should match the first ID in that article's `inserted` report. Try the coverage end to confirm the viewer reports **Outside known coverage**. Repeat with another article to check that each page uses its own source timeline.
+
+Run the offline tests with `py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v`. The batch tests mock both the API and MariaDB operations. The SQL verification runs against your loaded database.
+
+### Coverage and provenance
+
+For each new page, the API response must provide five distinct readable wikitext revisions. Each newer revision must link to the previous returned revision through its parent ID, and the newest must match the API's reported latest revision ID. Same-second revisions, incomplete content, and unsupported sequences fail validation. The final interval ends at the earlier of the API's UTC observation time and the local retrieval timestamp. Coverage starts at the oldest returned edit and ends exclusively at that bound. These are recent snapshots based on what the API reported. An older or later date remains outside known coverage. [MediaWiki revisions API](https://www.mediawiki.org/wiki/API:Revisions)
+
+Validated snapshots go to Git-ignored `main-project/data/batch/run-*/` directories. They retain the exact API URL, the API observation and parent IDs, original edit timestamps, raw wikitext, and permanent revision links. The database stores the exact request URL, local retrieval timestamp, and source coverage independently of MariaDB system time. The title list reproduces the workflow, while Wikipedia edits can change the revisions returned by future runs. Preserve the local JSON if you need the exact evidence for a run. When sharing excerpts or revisions, credit Wikipedia contributors, link to the permanent revision, identify any changes, and include the applicable license. [Wikimedia Foundation Terms of Use](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content)

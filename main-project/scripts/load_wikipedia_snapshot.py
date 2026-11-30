@@ -69,7 +69,27 @@ def utc_datetime(value, field, *, fractional=False):
     return timestamp
 
 
-def source_cutoff(url, page_id, timestamps, retrieved_at):
+def observed_cutoff(observation, timestamps, retrieved_at):
+    if not isinstance(observation, dict):
+        raise SnapshotError("The observed API request requires coverage and parent-revision evidence.")
+    observed_at = utc_datetime(observation.get("observed_at_utc"), "API observation time")
+    # The timestamp strings are canonical UTC and can be sorted chronologically.
+    oldest_first = sorted(timestamps, key=timestamps.__getitem__)
+    if positive_id(observation.get("latest_revision_id"), "API latest revision ID") != oldest_first[-1]:
+        raise SnapshotError("The newest returned revision does not match the API's latest revision ID.")
+    parents = observation.get("parent_revision_ids")
+    if not isinstance(parents, dict) or parents.keys() != {str(revision_id) for revision_id in oldest_first}:
+        raise SnapshotError("Expected an API parent revision ID for every returned revision.")
+    oldest_parent = parents[str(oldest_first[0])]
+    if type(oldest_parent) is not int or not 0 <= oldest_parent <= MAX_UINT64 or oldest_parent in timestamps:
+        raise SnapshotError("The oldest revision has an invalid parent revision ID.")
+    for parent, child in zip(oldest_first, oldest_first[1:]):
+        if positive_id(parents[str(child)], f"Revision {child} parent ID") != parent:
+            raise SnapshotError("Wikipedia returned a non-consecutive revision sequence.")
+    return min(observed_at, retrieved_at)
+
+
+def source_cutoff(url, page_id, timestamps, retrieved_at, observation=None):
     if not isinstance(url, str) or len(url) > 2048 or not url.isascii() or not url.isprintable():
         raise SnapshotError("source_url must be the English Wikipedia API request URL.")
     try:
@@ -84,6 +104,7 @@ def source_cutoff(url, page_id, timestamps, retrieved_at):
     if original_berlin and timestamps != ORIGINAL_BERLIN_TIMESTAMPS:
         raise SnapshotError("Original Berlin revision timestamps differ from the verified metadata.")
 
+    cutoff = retrieved_at
     if "revids" in params:
         requested = params["revids"][0].split("|")
         if not original_berlin or sorted(requested) != sorted(map(str, timestamps)):
@@ -93,11 +114,13 @@ def source_cutoff(url, page_id, timestamps, retrieved_at):
         requested_title = params.get("titles", [""])[0]
         if not requested_title.strip() or "|" in requested_title:
             raise SnapshotError("source_url must request the latest revisions for a single article.")
-        expected_url = source_url(requested_title, ())
+        expected_url = source_url(requested_title, (), observe="curtimestamp" in params)
     if params != parse_qs(urlsplit(expected_url).query):
         raise SnapshotError("source_url does not match a supported five-revision importer request.")
 
-    return min(retrieved_at, ORIGINAL_BERLIN_CUTOFF) if original_berlin else retrieved_at
+    if "curtimestamp" in params:
+        cutoff = observed_cutoff(observation, timestamps, retrieved_at)
+    return min(cutoff, ORIGINAL_BERLIN_CUTOFF) if original_berlin else cutoff
 
 
 def parse_snapshot(body):
@@ -140,7 +163,7 @@ def parse_snapshot(body):
     if len(set(starts)) != REVISION_LIMIT:
         raise SnapshotError("Same-second revisions are unsupported because their validity cannot be inferred.")
     url = body.get("source_url")
-    cutoff = source_cutoff(url, page_id, timestamps, retrieved_at)
+    cutoff = source_cutoff(url, page_id, timestamps, retrieved_at, body.get("api_observation"))
     if cutoff <= starts[-1]:
         raise SnapshotError("The coverage end must be later than the newest revision timestamp.")
 
@@ -158,7 +181,7 @@ def revision_rows(snapshot):
     ]
 
 
-def load_snapshot(connection, snapshot):
+def load_snapshot(connection, snapshot, *, skip_existing=False):
     rows = revision_rows(snapshot)
     coverage = (snapshot.revisions[0].timestamp, snapshot.revisions[-1].valid_to)
     connection.begin()
@@ -180,6 +203,8 @@ def load_snapshot(connection, snapshot):
                     "revision_url, valid_from_utc, valid_to_utc) VALUES (%s, %s, %s, %s, %s, %s, %s)", rows
                 )
                 result = {"inserted": len(rows), "unchanged": 0, "rejected": 0}
+            elif skip_existing:
+                result = {"inserted": 0, "unchanged": 0, "rejected": 0, "already_imported": True}
             else:
                 cursor.execute(
                     "SELECT revision_id, page_id, revision_timestamp_utc, content, revision_url, "
