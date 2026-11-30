@@ -1,3 +1,4 @@
 /wikipedia-revisions.json
 /.wikipedia-*.json
 /batch/
+/benchmarks/
