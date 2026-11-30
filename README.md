@@ -1,299 +1,95 @@
-# Capstone Project I — MariaDB
+# [Area 3 — System-versioned tables: History for Free](https://mariadb.org/bachelor_hackathon_2026-09/)
 
-## Starter Project: SQL Features That Save Code
+**Wikipedia Time Machine**
 
-**University:** Constructor University, Bremen  
-**Course:** Capstone Project I — Open Source  
-**Project Partner:** MariaDB Foundation  
-**Database Version:** MariaDB Server 11.8.10  
-**Status:** Starter experiments implemented and tested locally; final evaluation pending
+This Constructor University Capstone Project I for the MariaDB Foundation is a local viewer for historical English Wikipedia revisions. Choose an article and a UTC date to see the revision that was valid within the imported snapshot. The project was developed against **MariaDB Server 11.8.10**.
 
----
+## What was built
 
-## 1. Project Overview
+- **Real Wikipedia data.** The verified batch contained 14 articles and 70 revisions, with five consecutive revisions per article. The importer records original UTC edit timestamps, permanent revision links, the source API request, retrieval time, and the bounds of known coverage. [Article list](main-project/wikipedia-articles.txt)
+- **MariaDB-enforced history.** Application-time periods and a `WITHOUT OVERLAPS` key prevent overlapping source intervals for the same article. `WITH SYSTEM VERSIONING` preserves earlier versions of locally changed rows. [Schema](main-project/sql/05_wikipedia_snapshot_schema.sql)
+- **Read-only Flask viewer.** The local interface lists imported articles and displays a lead excerpt, expandable raw wikitext, the original revision link, and the known coverage range. [Viewer instructions](main-project/README.md#milestone-3a--local-wikipedia-time-machine)
+- **Storage experiment.** A separate synthetic benchmark compares ordinary, system-versioned, and `SYSTEM_TIME`-partitioned InnoDB tables. [Benchmark methodology](main-project/docs/system-time-storage-benchmark.md)
 
-This project investigates how MariaDB-specific SQL features can simplify common database operations.
+## Why MariaDB uses two timelines
 
-The goal is to compare traditional SQL implementations against features provided by MariaDB and demonstrate the differences through reproducible examples.
+**Wikipedia edit time** describes when a revision took effect on Wikipedia. The viewer selects the row whose application-time interval contains the requested UTC time using `valid_from_utc <= t AND t < valid_to_utc`. If there is no coverage for that date, the viewer reports **Outside known coverage**.
 
-Two features were selected:
+**MariaDB system time** describes when a row version was visible in the local database. For example, importing an older revision today preserves its original Wikipedia edit date while its local system history begins with the import. `FOR SYSTEM_TIME AS OF` can reconstruct what the local database held at a past instant. Using both timelines makes the schema bitemporal. [Historical query examples](main-project/sql/06_query_wikipedia_history.sql) · [MariaDB bitemporal tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/bitemporal-tables)
 
-1. **INSERT ... RETURNING:** Retrieve information about newly inserted records directly from an INSERT statement.
-2. **Native UUID data type:** Store universally unique identifiers using MariaDB's native UUID representation instead of a character column.
+## Repository structure
 
-The experiments use a simplified student registration scenario.
+| Path | Contents |
+| --- | --- |
+| [`starter/`](starter/) | SQL Features That Save Code exercises and UUID storage comparison. |
+| [`main-project/sql/`](main-project/sql/) | Wikipedia schema, historical query examples, and temporal and storage experiments. |
+| [`main-project/scripts/`](main-project/scripts/) | Wikipedia importers, database loader, Flask entry point, and benchmark runner. |
+| [`main-project/tests/`](main-project/tests/) | Offline Python tests and MariaDB verification SQL. |
+| [`main-project/templates/`](main-project/templates/) and [`static/`](main-project/static/) | Viewer templates and browser assets. |
+| [`main-project/data/`](main-project/data/) | Local snapshot JSON and benchmark output generated at run time and ignored by Git. |
+| [`main-project/docs/`](main-project/docs/) | Temporal design experiments and benchmark methodology. |
 
-## 2. Development Environment
+## Quick start
 
-| Component | Configuration |
-|---|---|
-| Operating system | Windows |
-| Database server | MariaDB 11.8.10 |
-| SQL client | HeidiSQL |
-| Database name | `capstone_starter` |
-| Dataset | Small, generated demonstration records |
+Use **MariaDB Server 11.8.10**, **Windows PowerShell**, and **Python 3.13**. Start MariaDB, then run the [schema setup SQL](main-project/sql/05_wikipedia_snapshot_schema.sql) in HeidiSQL with an account allowed to create the database and tables. A fresh checkout needs the import steps below to generate the JSON and populate `capstone_main`.
 
-The experiments use generated data and do not require external datasets.
+From the repository root, install the dependencies and configure the current PowerShell session. The loader account needs `SELECT` and `INSERT` on both Wikipedia tables. Adjust the host and port for your server.
 
-## 3. Project Structure
+```powershell
+py -3.13 -m pip install -r main-project/requirements.txt
+$env:WIKIPEDIA_DB_HOST = '127.0.0.1'
+$env:WIKIPEDIA_DB_PORT = '3306'
+$dbCredential = Get-Credential -Message 'MariaDB account for capstone_main'
+$env:WIKIPEDIA_DB_USER = $dbCredential.UserName
+$env:WIKIPEDIA_DB_PASSWORD = $dbCredential.GetNetworkCredential().Password
+$env:WIKIPEDIA_USER_AGENT = Read-Host 'Descriptive Wikipedia User-Agent with a real contact'
 
-```text
-capstone-1-mariadb/
-├── README.md
-└── starter/
-    └── sql/
-        ├── 01_returning.sql
-        ├── 02_uuid_comparison.sql
-        └── 03_uuid_benchmark.sql
+py -3.13 main-project/scripts/import_wikipedia_revisions.py --revision-ids 1388584169 1388160880 1388037347 1387871196 1386445498
+py -3.13 main-project/scripts/load_wikipedia_snapshot.py load
+py -3.13 main-project/scripts/import_wikipedia_batch.py
 ```
 
-The SQL scripts create their own demonstration tables and insert sample data.
+The first two import commands reproduce the original Berlin snapshot. The batch fetches the latest eligible revisions for the remaining titles, so those revision IDs and coverage can vary between runs. [Berlin replay details](main-project/README.md#reproduce-the-original-berlin-snapshot) · [Batch instructions](main-project/README.md#milestone-3b1--import-multiple-articles)
 
-## 4. Installation and Setup
+Start Flask with the configured credentials. A separate viewer account needs only `SELECT` on both tables.
 
-### Prerequisites
-
-- MariaDB Server 11.8.10
-- HeidiSQL or another MariaDB-compatible SQL client
-- Permission to create databases and tables
-
-### Running the experiments
-
-1. Install and start MariaDB Server.
-2. Open HeidiSQL.
-3. Connect to the local MariaDB server using your database credentials.
-4. Download or clone this repository.
-5. Open `starter/sql/01_returning.sql` in HeidiSQL.
-6. Execute the complete SQL script.
-7. Examine the returned results.
-8. Repeat with `starter/sql/02_uuid_comparison.sql`.
-9. starter/sql/03_uuid_benchmark.sql
-
-Both scripts create the database `capstone_starter` if it does not exist.
-
-**Warning:** Both scripts use `DROP TABLE IF EXISTS` on their respective demonstration tables. Running a script again deletes and recreates the relevant demonstration tables. Do not use these scripts on databases containing valuable data.
-
-The scripts were tested using HeidiSQL's SQL query editor.
-
-## 5. Experiment 1 — INSERT ... RETURNING
-
-### 5.1 Problem
-
-When an application inserts a record into a database, it often needs to retrieve the automatically generated identifier.
-
-A conventional implementation can accomplish this using two SQL statements.
-
-### 5.2 Traditional approach
-
-```sql
-INSERT INTO returning_demo (student_name)
-VALUES ('Bob');
-
-SELECT student_id, student_name
-FROM returning_demo
-WHERE student_id = LAST_INSERT_ID();
+```powershell
+py -3.13 main-project/scripts/wikipedia_time_machine.py
 ```
 
-The first statement inserts the student.
+Open [http://127.0.0.1:5000/](http://127.0.0.1:5000/) and look up Berlin at **2026-11-25 20:43:34 UTC**. The original snapshot should return revision `1387871196`. Stop Flask with **Ctrl+C**, then run the offline tests.
 
-The second retrieves the generated identifier and student name using the connection's last automatically generated ID.
-
-### 5.3 MariaDB approach
-
-```sql
-INSERT INTO returning_demo (student_name)
-VALUES ('Alice')
-RETURNING student_id, student_name;
+```powershell
+py -3.13 -m unittest discover -s main-project/tests -p 'test_*.py' -v
 ```
 
-MariaDB's `RETURNING` clause allows the inserted information to be returned directly from the INSERT operation.
+## Verification and evaluation evidence
 
-### 5.4 Comparison
+- **Automated tests** cover import validation, rollback and repeat behavior, historical boundaries, Flask routes, and benchmark safety. The tests run offline. [Python and SQL tests](main-project/tests/)
+- **MariaDB verification** checks Berlin's original IDs, content hashes, and coverage, as well as overlap and duplicate rejection, rollback, and consistency across the imported batch. [Berlin verifier](main-project/tests/05_verify_wikipedia_snapshot.sql) · [Constraint verifier](main-project/tests/06_verify_wikipedia_constraints.sql) · [Batch verifier](main-project/tests/07_verify_wikipedia_batch.sql)
+- **Temporal experiments** compare import-time system versioning, bitemporal periods, and explicit historical system periods using synthetic data. The implemented viewer uses the bitemporal design from Experiment B. [Time model experiments](main-project/docs/time-model-options.md)
+- **Storage growth and partitioning.** The benchmark measures exact row counts, estimated InnoDB allocation, and update-plus-commit time after an identical workload across three designs. In the documented workload, current row counts stayed constant while the system-versioned tables retained more versions and allocated more space. The tested current-only plan selected the current partition, while the history-inclusive plan selected both. The plan shows partition selection for those queries. [Methodology and results guide](main-project/docs/system-time-storage-benchmark.md) · [Benchmark verification SQL](main-project/tests/08_verify_system_time_storage.sql)
 
-| Criterion | Traditional | RETURNING |
-|---|---|---|
-| SQL statements | 2 | 1 |
-| Inserts a record | Yes | Yes |
-| Returns generated ID | Yes | Yes |
-| Returns inserted name | Yes | Yes |
-| Separate SELECT required | Yes | No |
+## Known limitations
 
-### 5.5 Findings
+- Each snapshot holds five consecutive revisions per article. Dates beyond its known source coverage are unavailable, and the importer skips pages that already have a snapshot.
+- The viewer displays a lead excerpt and full raw wikitext. Full Wikipedia HTML rendering and historical diffs are outside the current scope.
+- InnoDB `DATA_LENGTH` and `INDEX_LENGTH` are page-based allocation estimates. Exact disk usage and query speedups would need separate measurements.
 
-Both approaches successfully inserted records and retrieved the generated identifiers and student names.
+## Starter project — SQL Features That Save Code
 
-For this example, `INSERT ... RETURNING` reduces the number of SQL statements from two to one, a reduction of 50%.
+The [detailed starter guide](starter/README.md) includes the SQL examples, methodology, measured results, and reproduction steps.
 
-It also keeps the insert operation and retrieval of its result within one statement.
+Run these SQL scripts in order in HeidiSQL against MariaDB 11.8.10. They generate their own test data and recreate their demonstration tables in `capstone_starter`.
 
-The experiment demonstrates reduced SQL statement count, but does not establish a performance advantage in execution time.
+1. [`INSERT ... RETURNING`](starter/sql/01_returning.sql) reduced the insert-and-retrieve operation from two statements to one, a 50% reduction for the example.
+2. [Native `UUID` versus `CHAR(36)`](starter/sql/02_uuid_comparison.sql) stored the same logical UUID in both forms. MariaDB's native UUID uses a 16-byte representation, compared with 36 bytes for the textual form in a single-byte character encoding, before table and index overhead. [MariaDB UUID documentation](https://mariadb.com/docs/server/reference/data-types/string-data-types/uuid-data-type)
+3. [UUID allocation benchmark](starter/sql/03_uuid_benchmark.sql) reported **528 KB for native UUID and 1,552 KB for `CHAR(36)`** in each of two runs with 10,000 rows per table. That is about 66% less reported InnoDB allocation for this workload. The experiments measured statement count and allocation. Query execution speed was outside their scope.
 
-### 5.6 Limitations
+## References and further documentation
 
-- The experiment uses a small demonstration table.
-- No repeated performance benchmark has been conducted.
-- Statement count does not necessarily correspond directly to network round trips.
-- `LAST_INSERT_ID()` is connection-specific and remains a valid alternative for many application workflows.
-- `RETURNING` is most useful when an application needs information returned immediately from an insert.
-
-## 6. Experiment 2 — Native UUID vs CHAR(36)
-
-### 6.1 Problem
-
-Applications frequently use UUIDs to identify records.
-
-A UUID is a 128-bit identifier commonly displayed as a 36-character string containing hexadecimal characters and hyphens.
-
-A conventional schema can store UUIDs as character data.
-
-MariaDB also provides a native UUID data type.
-
-### 6.2 Traditional approach
-
-```sql
-CREATE TABLE uuid_text_demo (
-    student_id CHAR(36) PRIMARY KEY,
-    student_name VARCHAR(100) NOT NULL
-);
-```
-
-This design stores the UUID in a character column.
-
-### 6.3 MariaDB approach
-
-```sql
-CREATE TABLE uuid_native_demo (
-    student_id UUID PRIMARY KEY,
-    student_name VARCHAR(100) NOT NULL
-);
-```
-
-This design uses MariaDB's native UUID type.
-
-### 6.4 Method
-
-The experiment:
-
-1. Creates both tables.
-2. Generates a UUID with `UUID()`.
-3. Inserts the same UUID and student name into both tables.
-4. Retrieves the inserted records.
-5. Inspects the table definitions using `SHOW CREATE TABLE`.
-6. Examines the displayed value length using `LENGTH()`.
-
-Both implementations successfully store and retrieve the same logical UUID value.
-
-### 6.5 Comparison
-
-| Criterion | CHAR(36) | Native UUID |
-|---|---|---|
-| Column type | Character | UUID |
-| Standard textual form | 36 characters | 36 characters when displayed |
-| UUID representation | Character data | Native 16-byte value |
-| Designed specifically for UUIDs | No | Yes |
-| Can use UUID as primary key | Yes | Yes |
-
-### 6.6 Findings
-
-The native UUID type offers a representation specifically designed for UUID identifiers.
-
-MariaDB documents the native UUID type as using 16 bytes internally, compared with the 36-character textual UUID representation.
-
-For a UUID represented using a single-byte character encoding, that corresponds to 20 fewer bytes for the raw identifier value, before considering table and index overhead.
-
-This is a representation comparison, not a measured reduction in physical database size.
-
-Both approaches returned the UUID in a readable textual form.
-
-### 6.7 Limitations
-
-- The experiment uses only a small amount of generated data.
-- Allocated InnoDB storage was measured using a 10,000-record benchmark. Exact physical disk usage and query execution performance were not measured.
-- The results do not establish that native UUID queries execute faster.
-- `LENGTH()` applied to the UUID's textual representation does not measure its native physical storage.
-- Native UUID storage is appropriate when the values are genuinely UUID identifiers; ordinary character columns remain appropriate for general text.
-## UUID Storage Benchmark
-
-### Objective
-
-Compare the reported allocated InnoDB storage for 10,000 records using `CHAR(36)` and MariaDB's native `UUID` data type.
-
-### Methodology
-
-Two InnoDB tables were created with identical schemas except for the primary-key data type.
-
-A dataset of 10,000 generated UUIDs and student names was inserted into both tables.
-
-After loading the data, `ANALYZE TABLE` was executed. Storage statistics were retrieved from `information_schema.TABLES` using `DATA_LENGTH + INDEX_LENGTH`.
-
-The experiment was repeated with a newly generated dataset.
-
-### Results
-
-| Storage method | Run 1 | Run 2 |
-|---|---:|---:|
-| Native UUID | 528 KB | 528 KB |
-| CHAR(36) | 1,552 KB | 1,552 KB |
-
-Both tables contained 10,000 records in each run.
-
-In these experiments, the native UUID table used approximately **66% less reported allocated storage** than the character-based table.
-
-### Interpretation
-
-The results demonstrate that MariaDB's native UUID representation can reduce storage requirements for this particular schema and dataset.
-
-However, InnoDB storage statistics reflect allocated index pages and database overhead rather than only the raw UUID values.
-
-The measurements do not establish that UUID queries execute faster, nor do they guarantee the same percentage reduction for larger datasets or different workloads.
-
-### Reproduction
-
-Run `starter/sql/03_uuid_benchmark.sql` in MariaDB 11.8.10.
-
-The script generates the records, loads both tables, verifies row counts and reports their allocated storage.
-## 7. Overall Results
-
-| Feature | Main benefit demonstrated |
-|---|---|
-| INSERT ... RETURNING | Reduces the insert-and-retrieve operation from two SQL statements to one |
-| Native UUID | Provides a dedicated 16-byte UUID representation rather than character-based storage |
-
-Both experiments were executed locally on MariaDB Server 11.8.10.
-
-The main demonstrated benefits are reduced SQL complexity and a more appropriate database representation for UUID identifiers.
-
-No general execution-speed advantage is claimed.
-
-## 8. Reproducibility
-
-The SQL scripts are intended to be executable independently.
-
-Each script:
-
-- Creates the project database if needed.
-- Selects the project database.
-- Recreates only its own demonstration tables.
-- Inserts sample records.
-- Returns results that can be inspected in a SQL client.
-
-The scripts can be rerun, but doing so replaces the corresponding demonstration data.
-
-## 9. Conclusion
-
-This project demonstrates two ways in which MariaDB features can simplify database development.
-
-`INSERT ... RETURNING` makes insert-and-retrieve operations more concise by returning generated information directly from the statement.
-
-The native `UUID` type provides a dedicated representation for UUID identifiers, avoiding the need to model them as ordinary character strings.
-
-These features are useful when their capabilities match the application's requirements. Neither feature automatically guarantees better performance in every workload.
-
-The experiments illustrate the features through small, reproducible examples and establish a starting point for further benchmarking.
-
-## 10. References
-
-- [MariaDB Server Documentation](https://mariadb.com/docs/server/)
-- [MariaDB INSERT ... RETURNING Documentation](https://mariadb.com/docs/server/reference/sql-statements/data-manipulation/inserting-loading-data/insertreturning)
-- [MariaDB UUID Data Type Documentation](https://mariadb.com/docs/server/reference/data-types/string-data-types/uuid-data-type)
-- [Constructor University MariaDB Project Areas](https://mariadb.org/bachelor_hackathon_2026-09/)
+- [Detailed main-project README](main-project/README.md) covers setup, provenance, historical queries, and benchmark reproduction.
+- [AI-use record](AI-usage.md) documents AI assistance, verification evidence, and outstanding prompt references.
+- [MariaDB system-versioned tables](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/system-versioned-tables) covers `FOR SYSTEM_TIME` and history partitioning.
+- [MariaDB application-time periods](https://mariadb.com/docs/server/reference/sql-structure/temporal-tables/application-time-periods) covers period constraints and `WITHOUT OVERLAPS`.
+- [MariaDB `INSERT ... RETURNING`](https://mariadb.com/docs/server/reference/sql-statements/data-manipulation/inserting-loading-data/insertreturning) documents the starter's insert-and-retrieve statement.
